@@ -1,0 +1,131 @@
+"""Hito 2: inyección de dependencias, JWT y RBAC."""
+import os
+import secrets
+from datetime import datetime, timedelta, timezone
+
+import bcrypt
+import jwt
+from itertools import count
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+
+app = FastAPI(title="Biblioteca API")
+
+
+class LibroEntrada(BaseModel):
+    titulo: str = Field(min_length=1, max_length=200)
+    anio: int = Field(ge=1450, le=2100)
+
+
+class Libro(LibroEntrada):
+    id: int
+
+
+class ListaLibros(BaseModel):
+    libros: list[Libro]
+
+
+SECRETO = os.getenv("SECRET_KEY") or secrets.token_hex(32)
+bearer = HTTPBearer(auto_error=False)
+
+
+class Credenciales(BaseModel):
+    usuario: str = Field(min_length=3, max_length=50)
+    password: str = Field(min_length=6, max_length=72)
+
+
+def hashear(clave: str) -> str:
+    return bcrypt.hashpw(clave.encode(), bcrypt.gensalt()).decode()
+
+
+def emitir_token(usuario: str, rol: str) -> str:
+    expira = datetime.now(timezone.utc) + timedelta(minutes=30)
+    return jwt.encode({"sub": usuario, "rol": rol, "exp": expira}, SECRETO, algorithm="HS256")
+
+
+def usuario_actual(cred: HTTPAuthorizationCredentials | None = Depends(bearer)) -> dict:
+    error = HTTPException(401, "Token ausente o inválido", {"WWW-Authenticate": "Bearer"})
+    if cred is None:
+        raise error
+    try:
+        datos = jwt.decode(cred.credentials, SECRETO, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        raise error
+    return {"usuario": datos["sub"], "rol": datos["rol"]}
+
+
+def solo_admin(actual: dict = Depends(usuario_actual)) -> dict:
+    if actual["rol"] != "admin":
+        raise HTTPException(403, "Se requiere rol admin")
+    return actual
+
+
+usuarios = {"admin": {"hash": hashear("admin123"), "rol": "admin"}}
+
+
+@app.post("/api/registro", status_code=201)
+def registro(c: Credenciales):
+    if c.usuario in usuarios:
+        raise HTTPException(409, "El usuario ya existe")
+    usuarios[c.usuario] = {"hash": hashear(c.password), "rol": "user"}
+    return {"usuario": c.usuario, "rol": "user"}
+
+
+@app.post("/api/token")
+def token(c: Credenciales):
+    u = usuarios.get(c.usuario)
+    if u is None or not bcrypt.checkpw(c.password.encode(), u["hash"].encode()):
+        raise HTTPException(401, "Credenciales inválidas")
+    return {"access_token": emitir_token(c.usuario, u["rol"]), "token_type": "bearer"}
+
+
+@app.get("/api/perfil")
+def perfil(actual: dict = Depends(usuario_actual)):
+    return actual
+
+
+@app.get("/api/admin/panel")
+def panel(actual: dict = Depends(solo_admin)):
+    return {"mensaje": "Panel de administración", "usuario": actual["usuario"]}
+
+
+libros: dict[int, Libro] = {}
+contador = count(1)
+
+
+def buscar_o_404(libro_id: int) -> Libro:
+    if libro_id not in libros:
+        raise HTTPException(404, "Libro no encontrado")
+    return libros[libro_id]
+
+
+@app.get("/api/libros", response_model=ListaLibros)
+def listar():
+    return {"libros": list(libros.values())}
+
+
+@app.post("/api/libros", status_code=201, response_model=Libro)
+def crear(datos: LibroEntrada):
+    nuevo = Libro(id=next(contador), **datos.model_dump())
+    libros[nuevo.id] = nuevo
+    return nuevo
+
+
+@app.get("/api/libros/{libro_id}", response_model=Libro)
+def obtener(libro_id: int):
+    return buscar_o_404(libro_id)
+
+
+@app.put("/api/libros/{libro_id}", response_model=Libro)
+def actualizar(libro_id: int, datos: LibroEntrada):
+    buscar_o_404(libro_id)
+    libros[libro_id] = Libro(id=libro_id, **datos.model_dump())
+    return libros[libro_id]
+
+
+@app.delete("/api/libros/{libro_id}", status_code=204)
+def borrar(libro_id: int):
+    buscar_o_404(libro_id)
+    del libros[libro_id]
