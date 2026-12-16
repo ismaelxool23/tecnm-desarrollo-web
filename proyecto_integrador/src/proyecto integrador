@@ -1,0 +1,61 @@
+"""Hito 1: Mock API RESTful de libros."""
+from itertools import count
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+app = FastAPI(title="Biblioteca API")
+
+
+class LibroEntrada(BaseModel):
+    titulo: str = Field(min_length=1, max_length=200)
+    anio: int = Field(ge=1450, le=2100)
+
+
+class Libro(LibroEntrada):
+    id: int
+
+
+class ListaLibros(BaseModel):
+    libros: list[Libro]
+
+
+libros: dict[int, Libro] = {}
+contador = count(1)
+
+
+def buscar_o_404(libro_id: int) -> Libro:
+    if libro_id not in libros:
+        raise HTTPException(404, "Libro no encontrado")
+    return libros[libro_id]
+
+
+@app.get("/api/libros", response_model=ListaLibros)
+def listar():
+    return {"libros": list(libros.values())}
+
+
+@app.post("/api/libros", status_code=201, response_model=Libro)
+def crear(datos: LibroEntrada):
+    nuevo = Libro(id=next(contador), **datos.model_dump())
+    libros[nuevo.id] = nuevo
+    return nuevo
+
+
+@app.get("/api/libros/{libro_id}", response_model=Libro)
+def obtener(libro_id: int):
+    return buscar_o_404(libro_id)
+
+
+@app.put("/api/libros/{libro_id}", response_model=Libro)
+def actualizar(libro_id: int, datos: LibroEntrada):
+    buscar_o_404(libro_id)
+    libros[libro_id] = Libro(id=libro_id, **datos.model_dump())
+    return libros[libro_id]
+
+
+@app.delete("/api/libros/{libro_id}", status_code=204)
+def borrar(libro_id: int):
+    buscar_o_404(libro_id)
+    del libros[libro_id]
+ 
