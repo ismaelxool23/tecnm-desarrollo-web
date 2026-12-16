@@ -1,0 +1,25 @@
+"""Pruebas del Hito 1. Se ejecutan sobre el código de src/ en la etapa del Hito 1 o posterior."""
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+LIBRO = {"titulo": "Rayuela", "anio": 1963}
+
+
+@pytest.fixture
+def c(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    sys.modules.pop("app", None)
+    import app
+
+    return TestClient(app.app)
+
+
+def test_crud(c):
+    assert c.post("/api/libros", json=LIBRO).status_code == 201
+    assert c.put("/api/libros/1", json=LIBRO).status_code == 200
+    assert c.delete("/api/libros/1").status_code == 204
+    assert c.get("/api/libros/1").status_code == 404
