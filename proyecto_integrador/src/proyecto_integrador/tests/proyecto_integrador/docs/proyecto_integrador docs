@@ -1,0 +1,9 @@
+# Hito 1: Mock API RESTful con OpenAPI
+
+**DAB-2201** · Ismael Xool Briceño · 23531063
+
+## Qué incluye
+CRUD de libros en memoria, validación con Pydantic (422), errores 404/405 y esquema en /openapi.json.
+
+## Pruebas
+    python -m pytest tests/test_hito1.py -v
