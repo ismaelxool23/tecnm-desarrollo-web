@@ -1,0 +1,9 @@
+# Hito 4: Full-stack con SPA
+
+**DAB-2201** · Ismael Xool Briceño · 23531063
+
+## Qué incluye
+Cliente HTML y JavaScript servido por la misma API, usuarios de prueba y despliegue con render.yaml. Limitación: las rutas de libros son públicas y las claves de prueba son conocidas.
+
+## Pruebas
+    python -m pytest tests/test_hito4.py -v
