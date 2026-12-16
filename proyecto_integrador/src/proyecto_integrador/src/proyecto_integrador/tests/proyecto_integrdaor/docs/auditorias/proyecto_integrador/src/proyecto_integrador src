@@ -1,0 +1,188 @@
+"""Hito 3: persistencia con ORM y blindaje OWASP."""
+import os
+import secrets
+from datetime import datetime, timedelta, timezone
+
+import bcrypt
+import jwt
+
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+from sqlalchemy import create_engine, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+engine = create_engine(
+    os.getenv("DATABASE_URL", "sqlite:///biblioteca.db"),
+    connect_args={"check_same_thread": False},
+)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class LibroDB(Base):
+    __tablename__ = "libros"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    titulo: Mapped[str] = mapped_column(index=True)
+    anio: Mapped[int]
+
+
+class UsuarioDB(Base):
+    __tablename__ = "usuarios"
+    usuario: Mapped[str] = mapped_column(primary_key=True)
+    hash: Mapped[str]
+    rol: Mapped[str]
+
+
+class LibroEntrada(BaseModel):
+    titulo: str = Field(min_length=1, max_length=200)
+    anio: int = Field(ge=1450, le=2100)
+
+
+class Libro(LibroEntrada):
+    id: int
+    model_config = {"from_attributes": True}
+
+
+class ListaLibros(BaseModel):
+    libros: list[Libro]
+
+
+SECRETO = os.getenv("SECRET_KEY") or secrets.token_hex(32)
+bearer = HTTPBearer(auto_error=False)
+
+
+class Credenciales(BaseModel):
+    usuario: str = Field(min_length=3, max_length=50)
+    password: str = Field(min_length=6, max_length=72)
+
+
+def hashear(clave: str) -> str:
+    return bcrypt.hashpw(clave.encode(), bcrypt.gensalt()).decode()
+
+
+def emitir_token(usuario: str, rol: str) -> str:
+    expira = datetime.now(timezone.utc) + timedelta(minutes=30)
+    return jwt.encode({"sub": usuario, "rol": rol, "exp": expira}, SECRETO, algorithm="HS256")
+
+
+def usuario_actual(cred: HTTPAuthorizationCredentials | None = Depends(bearer)) -> dict:
+    error = HTTPException(401, "Token ausente o inválido", {"WWW-Authenticate": "Bearer"})
+    if cred is None:
+        raise error
+    try:
+        datos = jwt.decode(cred.credentials, SECRETO, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        raise error
+    return {"usuario": datos["sub"], "rol": datos["rol"]}
+
+
+def solo_admin(actual: dict = Depends(usuario_actual)) -> dict:
+    if actual["rol"] != "admin":
+        raise HTTPException(403, "Se requiere rol admin")
+    return actual
+
+
+def obtener_sesion():
+    with Session(engine) as sesion:
+        yield sesion
+
+
+Base.metadata.create_all(engine)
+with Session(engine) as s:
+    for nombre, clave, rol in [("admin", "admin123", "admin")]:
+        if s.get(UsuarioDB, nombre) is None:
+            s.add(UsuarioDB(usuario=nombre, hash=hashear(clave), rol=rol))
+    s.commit()
+
+app = FastAPI(title="Biblioteca API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://app.ejemplo.com"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/api/registro", status_code=201)
+def registro(c: Credenciales, s: Session = Depends(obtener_sesion)):
+    s.add(UsuarioDB(usuario=c.usuario, hash=hashear(c.password), rol="user"))
+    try:
+        s.commit()
+    except IntegrityError:
+        raise HTTPException(409, "El usuario ya existe")
+    return {"usuario": c.usuario, "rol": "user"}
+
+
+@app.post("/api/token")
+def token(c: Credenciales, s: Session = Depends(obtener_sesion)):
+    u = s.get(UsuarioDB, c.usuario)
+    if u is None or not bcrypt.checkpw(c.password.encode(), u.hash.encode()):
+        raise HTTPException(401, "Credenciales inválidas")
+    return {"access_token": emitir_token(u.usuario, u.rol), "token_type": "bearer"}
+
+
+@app.get("/api/perfil")
+def perfil(actual: dict = Depends(usuario_actual)):
+    return actual
+
+
+@app.get("/api/admin/panel")
+def panel(actual: dict = Depends(solo_admin)):
+    return {"mensaje": "Panel de administración", "usuario": actual["usuario"]}
+
+
+def buscar_o_404(s: Session, libro_id: int) -> LibroDB:
+    libro = s.get(LibroDB, libro_id)
+    if libro is None:
+        raise HTTPException(404, "Libro no encontrado")
+    return libro
+
+
+@app.get("/api/libros", response_model=ListaLibros)
+def listar(s: Session = Depends(obtener_sesion)):
+    return {"libros": s.scalars(select(LibroDB).order_by(LibroDB.id)).all()}
+
+
+@app.get("/api/libros/buscar", response_model=ListaLibros)
+def buscar(titulo: str = Query(max_length=200), s: Session = Depends(obtener_sesion)):
+    consulta = select(LibroDB).where(LibroDB.titulo.contains(titulo, autoescape=True))
+    return {"libros": s.scalars(consulta).all()}
+
+
+@app.post("/api/libros", status_code=201, response_model=Libro)
+def crear(datos: LibroEntrada, s: Session = Depends(obtener_sesion)):
+    libro = LibroDB(**datos.model_dump())
+    s.add(libro)
+    s.commit()
+    s.refresh(libro)
+    return libro
+
+
+@app.get("/api/libros/{libro_id}", response_model=Libro)
+def obtener(libro_id: int, s: Session = Depends(obtener_sesion)):
+    return buscar_o_404(s, libro_id)
+
+
+@app.put("/api/libros/{libro_id}", response_model=Libro)
+def actualizar(libro_id: int, datos: LibroEntrada, s: Session = Depends(obtener_sesion)):
+    libro = buscar_o_404(s, libro_id)
+    libro.titulo, libro.anio = datos.titulo, datos.anio
+    s.commit()
+    s.refresh(libro)
+    return libro
+
+
+@app.delete("/api/libros/{libro_id}", status_code=204)
+def borrar(libro_id: int, s: Session = Depends(obtener_sesion)):
+    s.delete(buscar_o_404(s, libro_id))
+    s.commit()
