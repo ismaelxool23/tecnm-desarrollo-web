@@ -1,0 +1,9 @@
+# Hito 3: Persistencia y blindaje OWASP
+
+**DAB-2201** · Ismael Xool Briceño · 23531063
+
+## Qué incluye
+SQLite con SQLAlchemy, migración inicial con Alembic, búsqueda parametrizada y CORS restringido. Limitación: las rutas de libros son públicas.
+
+## Pruebas
+    python -m pytest tests/test_hito3.py -v
